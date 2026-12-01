@@ -237,6 +237,110 @@ describe('a check that passes', () => {
 	});
 });
 
+describe('stand-ins restored in Check Output', () => {
+	const awaiting = {
+		statusCode: 200,
+		body: {
+			job_id: 'job-1',
+			status: 'awaiting_response',
+			inbound_result: { allowed: true, blocked: false, filtered_content: 'IBAN DE00 stand-in' },
+		},
+	};
+	const restored = {
+		statusCode: 200,
+		body: {
+			job_id: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f',
+			status: 'completed',
+			outbound_result: { allowed: true, blocked: false, filtered_content: 'IBAN DE89 original' },
+		},
+	};
+
+	it('Check Input with the option: a job that waits for the reply, its verdict and the stand-in text', async () => {
+		const { execute, httpRequestWithAuthentication } = run({
+			params: [{ restoreStandIns: true, conversationId: 'sess-1' }],
+			answers: [CREATED, awaiting],
+		});
+		const [out] = await execute();
+		expect(out[0].json.collieai).toMatchObject({
+			allowed: true,
+			text: 'IBAN DE00 stand-in',
+			jobId: 'job-1',
+		});
+		expect(httpRequestWithAuthentication.mock.calls[0][1]).toMatchObject({
+			url: 'https://app.collieai.io/v1/jobs',
+			body: { message_input: TEXT, conversation_id: 'sess-1' },
+		});
+		expect(httpRequestWithAuthentication.mock.calls[0][1]).not.toHaveProperty('body.inbound_only');
+	});
+
+	it('keeps the option off unless it is exactly true', async () => {
+		const { execute, httpRequestWithAuthentication } = run({
+			params: [{ restoreStandIns: 'true' }],
+			answers: [CREATED, ALLOWED_JOB],
+		});
+		await execute();
+		expect(httpRequestWithAuthentication.mock.calls[0][1]).toMatchObject({
+			body: { message_input: TEXT, inbound_only: true },
+		});
+	});
+
+	it('reads the option only on Check Input', async () => {
+		const { execute, httpRequestWithAuthentication } = run({
+			params: [{ operation: 'checkOutput', restoreStandIns: true }],
+			answers: [CREATED, restored],
+		});
+		await execute();
+		expect((httpRequestWithAuthentication.mock.calls[0][1] as { body: object }).body).toEqual({
+			message_output: TEXT,
+		});
+	});
+
+	it('Check Output with an Input Check Job ID: the reply to that job, its restored text', async () => {
+		const { execute, httpRequestWithAuthentication } = run({
+			params: [
+				{
+					operation: 'checkOutput',
+					inputCheckJobId: ' 5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f ',
+					conversationId: 'sess-1',
+				},
+			],
+			answers: [
+				{ statusCode: 202, body: { job_id: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f' } },
+				restored,
+			],
+		});
+		const [out] = await execute();
+		expect(out[0].json.collieai).toMatchObject({
+			allowed: true,
+			text: 'IBAN DE89 original',
+			jobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f',
+		});
+		const [reply, poll] = httpRequestWithAuthentication.mock.calls.map((c) => c[1]);
+		expect(reply).toMatchObject({
+			method: 'POST',
+			url: 'https://app.collieai.io/v1/jobs/5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f/response',
+			body: { response: TEXT },
+			headers: { 'X-CollieAi-SDK-Origin': 'n8n.check_output' },
+		});
+		expect(poll).toMatchObject({
+			method: 'GET',
+			url: 'https://app.collieai.io/v1/jobs/5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f',
+		});
+	});
+
+	it('reads the Input Check Job ID only on Check Output', async () => {
+		const { execute, httpRequestWithAuthentication } = run({
+			params: [{ inputCheckJobId: 7 }],
+			answers: [CREATED, ALLOWED_JOB],
+		});
+		const [out] = await execute();
+		expect(out[0].json.collieai).toMatchObject({ allowed: true });
+		expect(httpRequestWithAuthentication.mock.calls[0][1]).toMatchObject({
+			url: 'https://app.collieai.io/v1/jobs',
+		});
+	});
+});
+
 // The node's failures, each where it can happen: before the first
 // request, before the job exists, after it exists.
 const FAILURES: Array<[string, Setup, string]> = [
@@ -251,6 +355,26 @@ const FAILURES: Array<[string, Setup, string]> = [
 	['the text is not a string', { params: [{ text: 42 }] }, 'invalid_parameter'],
 	['the operation is unknown', { params: [{ operation: 'nope' }] }, 'invalid_parameter'],
 	['the conversation id is not a string', { params: [{ conversationId: 7 }] }, 'invalid_parameter'],
+	[
+		'the Input Check Job ID is not a string',
+		{ params: [{ operation: 'checkOutput', inputCheckJobId: null }] },
+		'invalid_parameter',
+	],
+	[
+		'the Input Check Job ID is mapped to the text',
+		{ params: [{ operation: 'checkOutput', inputCheckJobId: TEXT }] },
+		'invalid_parameter',
+	],
+	[
+		'the job in Input Check Job ID takes no reply',
+		{
+			params: [
+				{ operation: 'checkOutput', inputCheckJobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f' },
+			],
+			answers: [{ statusCode: 400, body: { detail: 'Job is in state completed' } }],
+		},
+		'reply_not_accepted',
+	],
 	[
 		'a parameter cannot be read',
 		{ paramError: new NodeOperationError({} as INode, 'Could not get parameter "text"') },
@@ -306,7 +430,12 @@ describe.each(FAILURES)('when %s', (_case, setup, code) => {
 			blockMessage: null,
 			triggeredRules: [],
 			requestId: null,
-			jobId: ['job_failed', 'server_error'].includes(code) ? 'job-1' : null,
+			jobId:
+				code === 'reply_not_accepted'
+					? '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f'
+					: ['job_failed', 'server_error'].includes(code)
+						? 'job-1'
+						: null,
 			error: { code },
 		});
 		expect(JSON.stringify(out)).not.toContain(KEY);
@@ -392,6 +521,26 @@ describe('what a failed check says', () => {
 			'a conversation id that is not a string',
 			{ params: [{ conversationId: 7 }] },
 			'Conversation ID must be a string',
+		],
+		[
+			'an Input Check Job ID that is not a string',
+			{ params: [{ operation: 'checkOutput', inputCheckJobId: null }] },
+			'Input Check Job ID must be a string',
+		],
+		[
+			'an Input Check Job ID that is not a job ID',
+			{ params: [{ operation: 'checkOutput', inputCheckJobId: 'Your IBAN is DE89' }] },
+			"Input Check Job ID is not a CollieAi job ID: map it to the Check Input's collieai.jobId",
+		],
+		[
+			'a job that takes no reply',
+			{
+				params: [
+					{ operation: 'checkOutput', inputCheckJobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f' },
+				],
+				answers: [{ statusCode: 404, body: { detail: 'Job not found' } }],
+			},
+			"CollieAi did not take the reply for the job in 'Input Check Job ID': a job takes one reply, from a Check Input with 'Restore Stand-Ins in Check Output' on",
 		],
 		[
 			"an n8n error, with n8n's message",

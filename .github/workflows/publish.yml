@@ -8,11 +8,18 @@ name: Publish
 # publishes with provenance.
 #
 # npm authenticates this workflow by OIDC: a Trusted Publisher for this
-# repository and this file, no environment, allowed to `npm publish`. Only the
-# package's first version is different: npm configures a Trusted Publisher
-# only on a package that exists, so `0.1.0-bootstrap.0` is published with a
-# short-lived token in the NPM_TOKEN secret. Any other version refuses to run
-# while that secret exists, so it cannot pass on the token instead of OIDC.
+# repository and this file, allowed to `npm publish`. Only the package's first
+# version is different: npm configures a Trusted Publisher only on a package
+# that exists, so `0.1.0-bootstrap.0` is published with a short-lived token in
+# the NPM_TOKEN secret. Any other version refuses to run while that secret
+# exists, so it cannot pass on the token instead of OIDC.
+#
+# The job runs in the environment `release`, whose required reviewers are set
+# in the repository's settings. The Trusted Publisher must name `release` as
+# its environment before the first OIDC release from this version of the
+# file (the bootstrap version goes by token): npm does not document that a
+# publisher naming no environment accepts a job in one, and a refused
+# exchange publishes nothing.
 #
 # A prerelease starts with alpha, beta, rc or bootstrap and goes to that
 # dist-tag (`0.2.0-beta.1` to `beta`), never to `latest`.
@@ -32,6 +39,7 @@ jobs:
     name: Publish to npm
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: release
     permissions:
       contents: read
       # The OIDC token: npm's Trusted Publishing and the provenance statement.

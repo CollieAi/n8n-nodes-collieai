@@ -137,6 +137,25 @@ export class CollieAi implements INodeType {
 					"Groups the turns of one conversation in CollieAi Logs, for example the Chat Trigger's session ID",
 			},
 			{
+				displayName: 'Restore Stand-Ins in Check Output',
+				name: 'restoreStandIns',
+				type: 'boolean',
+				default: false,
+				displayOptions: { show: { operation: ['checkInput'] } },
+				description:
+					"Whether a Check Output gives the values this check replaced with stand-ins back in the model's reply. The check then waits for that reply: map its <code>collieai.jobId</code> to the Check Output's 'Input Check Job ID'.",
+			},
+			{
+				displayName: 'Input Check Job ID',
+				name: 'inputCheckJobId',
+				type: 'string',
+				default: '',
+				displayOptions: { show: { operation: ['checkOutput'] } },
+				placeholder: "e.g. {{ $('Check Input').item.json.collieai.jobId }}",
+				description:
+					"The <code>collieai.jobId</code> of the Check Input with 'Restore Stand-Ins in Check Output' on: the reply is checked on that job and its stand-ins restored. Leave empty to check the reply on its own.",
+			},
+			{
 				displayName:
 					'To branch, use an IF node on <code>collieai.allowed</code> being <code>true</code>, not on <code>collieai.blocked</code>',
 				name: 'branchingNotice',
@@ -263,11 +282,24 @@ export class CollieAi implements INodeType {
 			if (typeof conversationId !== 'string') {
 				return new CheckError('invalid_parameter', 'Conversation ID must be a string');
 			}
+			// The check reads the option on Check Input only. The job ID is
+			// read on Check Output only, so that a value Check Input keeps from
+			// the other operation is never a parameter to correct.
+			const restoreStandIns = this.getNodeParameter('restoreStandIns', itemIndex, false) === true;
+			const inputCheckJobId =
+				phase === 'output'
+					? (this.getNodeParameter('inputCheckJobId', itemIndex, '') as unknown)
+					: '';
+			if (typeof inputCheckJobId !== 'string') {
+				return new CheckError('invalid_parameter', 'Input Check Job ID must be a string');
+			}
 			const options = this.getNodeParameter('options', itemIndex, {}) as IDataObject;
 			return await runCheck(deps, {
 				phase,
 				text,
 				conversationId,
+				restoreStandIns,
+				inputCheckJobId: inputCheckJobId.trim(),
 				timeoutS: options.timeout === undefined ? DEFAULT_TIMEOUT_S : (options.timeout as number),
 				includeMatchDetails: options.includeMatchDetails === true,
 			});

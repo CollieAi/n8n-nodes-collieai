@@ -46,7 +46,9 @@ tests (Stryker); it is slow and not part of CI.
 
 `nodes/CollieAi/pacing.ts` and `test/verdict_cases.json` are byte copies of
 files of the [CollieAi SDK](https://github.com/CollieAi/collieai-sdk) and
-change only there.
+change only there. `examples/chat-workflow.json` is generated from the
+workflow that CollieAi's end-to-end runs test in a real n8n, and changes
+only with it.
 
 ## Behavior changes
 

@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
 	ORIGINS,
 	POLL_INTERVAL_S,
+	INVALID_JOB_ID,
+	REPLY_NOT_ACCEPTED,
 	REQUEST_TIMEOUT_S,
 	header,
 	retryAfterSeconds,
@@ -26,6 +28,8 @@ function params(overrides: Partial<CheckParams> = {}): CheckParams {
 		phase: 'input',
 		text: 'secret text',
 		conversationId: '',
+		restoreStandIns: false,
+		inputCheckJobId: '',
 		timeoutS: 30,
 		includeMatchDetails: false,
 		...overrides,
@@ -154,6 +158,177 @@ describe('the create request', () => {
 	});
 });
 
+describe('stand-ins restored in Check Output', () => {
+	const REPLIED = json(
+		202,
+		{ job_id: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f', status: 'processing_outbound' },
+		{ 'x-request-id': 'req-3' },
+	);
+	const reply = (overrides: Partial<CheckParams> = {}) =>
+		params({
+			phase: 'output',
+			inputCheckJobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f',
+			...overrides,
+		});
+
+	it('creates the input job without inbound_only, so that it waits for the reply', async () => {
+		const { deps, requests } = fakeDeps([CREATED, job('completed', ALLOWED)]);
+		await runCheck(deps, params({ restoreStandIns: true, conversationId: 'sess-1' }));
+		expect(requests[0]).toMatchObject({ method: 'POST', path: '/v1/jobs', origin: ORIGINS.input });
+		expect(requests[0].body).toEqual({ message_input: 'secret text', conversation_id: 'sess-1' });
+	});
+
+	it("takes the input verdict at awaiting_response: the stand-in text and the job's id", async () => {
+		const { deps, requests } = fakeDeps([
+			CREATED,
+			job('processing_inbound'),
+			job('awaiting_response', { ...ALLOWED, filtered_content: 'IBAN DE00 stand-in' }),
+		]);
+		const r = await runCheck(deps, params({ restoreStandIns: true }));
+		expect(r).toMatchObject({ allowed: true, text: 'IBAN DE00 stand-in', jobId: 'job-1' });
+		expect(requests).toHaveLength(3);
+	});
+
+	it('leaves an output check as it is', async () => {
+		const { deps, requests } = fakeDeps([CREATED, job('completed', ALLOWED)]);
+		await runCheck(deps, params({ phase: 'output', restoreStandIns: true }));
+		expect(requests[0]).toMatchObject({
+			path: '/v1/jobs',
+			body: { message_output: 'secret text' },
+		});
+	});
+
+	it("submits the reply to the input check's job and reads that job's restored output", async () => {
+		const { deps, requests, sleeps } = fakeDeps([
+			REPLIED,
+			job('processing_outbound'),
+			job('completed', { ...ALLOWED, filtered_content: 'your IBAN DE89 3704' }),
+		]);
+		const r = await runCheck(deps, reply());
+		expect(r).toMatchObject({
+			allowed: true,
+			text: 'your IBAN DE89 3704',
+			jobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f',
+			requestId: 'req-3',
+		});
+		expect(requests.map((q) => [q.method, q.path, q.origin])).toEqual([
+			['POST', '/v1/jobs/5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f/response', ORIGINS.output],
+			['GET', '/v1/jobs/5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f', ORIGINS.output],
+			['GET', '/v1/jobs/5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f', ORIGINS.output],
+		]);
+		expect(requests[0].timeoutMs).toBe(REQUEST_TIMEOUT_S * 1000);
+		expect(sleeps).toEqual([POLL_INTERVAL_S]);
+	});
+
+	it('sends the reply alone: the job keeps the input check’s conversation', async () => {
+		const { deps, requests } = fakeDeps([REPLIED, job('completed', ALLOWED)]);
+		await runCheck(deps, reply({ conversationId: 'sess-1' }));
+		expect(requests[0].body).toEqual({ response: 'secret text' });
+	});
+
+	it('takes a job ID in capitals', async () => {
+		const upper = '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f'.toUpperCase();
+		const { deps, requests } = fakeDeps([REPLIED, job('completed', ALLOWED)]);
+		await runCheck(deps, reply({ inputCheckJobId: upper }));
+		expect(requests[0].path).toBe(`/v1/jobs/${upper}/response`);
+	});
+
+	// A job ID is a UUID. Anything else is a mis-mapped field, which may hold
+	// the reply's text: it never goes into a request or the error.
+	it.each([
+		['a text', 'Your IBAN is DE89 3704 0044 0532 0130 00.'],
+		['an IBAN', 'DE89370400440532013000'],
+		['one character too many', '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f0'],
+		['one character too few', '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6'],
+		['a character before it', 'x5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f'],
+		['a character that is not hex', '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6g'],
+		['a path', '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5/..'],
+	])('refuses %s as the job ID before any request, without its value', async (_case, id) => {
+		const { deps, requests } = fakeDeps([]);
+		const r = await runCheck(deps, reply({ inputCheckJobId: id }));
+		expect(r).toMatchObject({ code: 'invalid_parameter', message: INVALID_JOB_ID });
+		expect(r).not.toHaveProperty('jobId');
+		expect(JSON.stringify(r)).not.toContain(id);
+		expect(requests).toHaveLength(0);
+	});
+
+	it.each([
+		['no body', null],
+		['another job id', { job_id: 'job-other' }],
+	])("polls the input check's job whatever the reply's answer holds: %s", async (_case, body) => {
+		const { deps, requests } = fakeDeps([json(202, body), job('completed', ALLOWED)]);
+		expect(await runCheck(deps, reply())).toMatchObject({
+			allowed: true,
+			jobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f',
+		});
+		expect(requests[1].path).toBe('/v1/jobs/5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f');
+	});
+
+	it('ignores an Input Check Job ID on an input check', async () => {
+		const { deps, requests } = fakeDeps([CREATED, job('completed', ALLOWED)]);
+		await runCheck(deps, params({ inputCheckJobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f' }));
+		expect(requests[0]).toMatchObject({ path: '/v1/jobs', body: { inbound_only: true } });
+	});
+
+	it.each([400, 404])(
+		'names the option when the job takes no reply (%s), and never repeats it',
+		async (status) => {
+			const { deps, requests } = fakeDeps([
+				json(status, { detail: 'Job is in state completed and cannot accept responses' }),
+			]);
+			const r = await runCheck(deps, reply());
+			expect(r).toBeInstanceOf(CheckError);
+			expect(r).toMatchObject({
+				code: 'reply_not_accepted',
+				httpStatus: status,
+				jobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f',
+				message: REPLY_NOT_ACCEPTED,
+			});
+			expect(REPLY_NOT_ACCEPTED).toContain("'Restore Stand-Ins in Check Output'");
+			expect(JSON.stringify(r)).not.toContain('cannot accept');
+			expect(requests).toHaveLength(1);
+		},
+	);
+
+	it.each([400, 404])(
+		'is a rejected create, not a refused reply, on a %s to a new job',
+		async (status) => {
+			const { deps } = fakeDeps([json(status, {})]);
+			expect(await runCheck(deps, params({ phase: 'output' }))).toMatchObject({
+				code: 'rejected',
+				httpStatus: status,
+			});
+		},
+	);
+
+	it.each([
+		[401, 'unauthorized'],
+		[422, 'rejected'],
+		[429, 'rate_limited'],
+		[503, 'server_error'],
+	])('answers a reply refused with %s as %s, with the job id', async (status, code) => {
+		const { deps, requests } = fakeDeps([json(status, {})]);
+		expect(await runCheck(deps, reply())).toMatchObject({
+			code,
+			httpStatus: status,
+			jobId: '5f0c2a8e-3b1d-4c7a-9e2f-1a2b3c4d5e6f',
+		});
+		expect(requests).toHaveLength(1);
+	});
+
+	it('is a connection error, not repeated, when the reply gets no answer', async () => {
+		const { deps, requests } = fakeDeps([{ reject: true }]);
+		expect(await runCheck(deps, reply())).toMatchObject({ code: 'connection_error' });
+		expect(requests).toHaveLength(1);
+	});
+
+	it('refuses an empty reply before any request', async () => {
+		const { deps, requests } = fakeDeps([]);
+		expect(await runCheck(deps, reply({ text: '' }))).toMatchObject({ code: 'empty_text' });
+		expect(requests).toHaveLength(0);
+	});
+});
+
 describe('polling', () => {
 	it('polls the job until its verdict and returns it', async () => {
 		const { deps, requests, sleeps } = fakeDeps([
@@ -195,11 +370,26 @@ describe('polling', () => {
 	it.each([
 		['completed', 'input'],
 		['inbound_blocked', 'input'],
+		['awaiting_response', 'input'],
 		['completed', 'output'],
 		['outbound_blocked', 'output'],
 	] as const)('takes %s as the %s verdict', async (status, phase) => {
 		const { deps } = fakeDeps([CREATED, job(status, { allowed: false, blocked: true })]);
 		expect(await runCheck(deps, params({ phase }))).toMatchObject({ blocked: true });
+	});
+
+	it.each([
+		['outbound_blocked', 'input'],
+		['inbound_blocked', 'output'],
+		['awaiting_response', 'output'],
+	] as const)('keeps polling %s, not the %s verdict', async (status, phase) => {
+		const { deps, requests } = fakeDeps([
+			CREATED,
+			job(status, { allowed: false, blocked: true }),
+			job('completed', ALLOWED),
+		]);
+		expect(await runCheck(deps, params({ phase }))).toMatchObject({ allowed: true });
+		expect(requests).toHaveLength(3);
 	});
 
 	it('keeps polling a status that is not its own verdict', async () => {

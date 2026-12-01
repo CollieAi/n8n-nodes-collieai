@@ -35,6 +35,22 @@ describe('the node description', () => {
 		expect(property('conversationId')).toMatchObject({ type: 'string', default: '' });
 	});
 
+	it('offers the restore option on Check Input only, off by default', () => {
+		expect(property('restoreStandIns')).toMatchObject({
+			type: 'boolean',
+			default: false,
+			displayOptions: { show: { operation: ['checkInput'] } },
+		});
+	});
+
+	it("asks Check Output only for the input check's job, empty by default", () => {
+		expect(property('inputCheckJobId')).toMatchObject({
+			type: 'string',
+			default: '',
+			displayOptions: { show: { operation: ['checkOutput'] } },
+		});
+	});
+
 	it('keeps match details off and the timeout at 30 s by default', () => {
 		const options = property('options').options as INodeProperties[];
 		expect(property('includeMatchDetails', options)).toMatchObject({
