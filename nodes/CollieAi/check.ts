@@ -6,6 +6,10 @@
  * - the create `POST` is one attempt under its own request timeout; any
  *   error of it, 429 included, is the check's error (the job may exist, and a
  *   repeat would be a second billed call);
+ * - a Check Output given an Input Check Job ID submits the reply to that
+ *   job's `/response` instead of creating a job, under the same rules: the
+ *   job holds the input check's stand-ins, and its output result carries the
+ *   reply with them restored;
  * - the poll budget starts once the job exists; the pacing is the Poll
  *   Backoff Contract (`pacing.ts`, a byte copy of the SDK's);
  * - on the poll `GET`, a 429 is paced, a network error or 5xx is an error;
@@ -57,6 +61,12 @@ export interface CheckParams {
 	phase: Phase;
 	text: string;
 	conversationId: string;
+	/** Check Input: create the job without `inbound_only`, so that it waits
+	 * for the reply a Check Output submits to it. */
+	restoreStandIns: boolean;
+	/** Check Output: the job of a Check Input with `restoreStandIns`, to
+	 * submit the reply to; empty, an output-only job is created. */
+	inputCheckJobId: string;
 	/** The poll budget, seconds. */
 	timeoutS: number;
 	includeMatchDetails: boolean;
@@ -66,6 +76,15 @@ export interface CheckParams {
 export const REQUEST_TIMEOUT_S = 30;
 /** The SDK's default poll interval. */
 export const POLL_INTERVAL_S = 0.05;
+
+/** A CollieAi job ID: a UUID. */
+const JOB_ID = /^[0-9a-f-]{36}$/i;
+
+export const INVALID_JOB_ID =
+	"Input Check Job ID is not a CollieAi job ID: map it to the Check Input's collieai.jobId";
+
+export const REPLY_NOT_ACCEPTED =
+	"CollieAi did not take the reply for the job in 'Input Check Job ID': a job takes one reply, from a Check Input with 'Restore Stand-Ins in Check Output' on";
 
 export const ORIGINS: Record<Phase, string> = {
 	input: 'n8n.check_input',
@@ -131,11 +150,24 @@ export async function runCheck(
 		return new CheckError('invalid_parameter', 'Timeout must be a positive number of seconds');
 	}
 
-	const body: Record<string, unknown> =
-		params.phase === 'input'
-			? { message_input: params.text, inbound_only: true }
-			: { message_output: params.text };
-	if (params.conversationId !== '') body.conversation_id = params.conversationId;
+	const replyTo = params.phase === 'output' ? params.inputCheckJobId : '';
+	// A mis-mapped field may hold the reply's text: refused before it can go
+	// into a URL, CollieAi's log of it, or the error.
+	if (replyTo !== '' && !JOB_ID.test(replyTo)) {
+		return new CheckError('invalid_parameter', INVALID_JOB_ID);
+	}
+	let path = '/v1/jobs';
+	let body: Record<string, unknown>;
+	if (replyTo !== '') {
+		// The job keeps the input check's conversation.
+		path = `/v1/jobs/${encodeURIComponent(replyTo)}/response`;
+		body = { response: params.text };
+	} else {
+		if (params.phase === 'output') body = { message_output: params.text };
+		else if (params.restoreStandIns) body = { message_input: params.text };
+		else body = { message_input: params.text, inbound_only: true };
+		if (params.conversationId !== '') body.conversation_id = params.conversationId;
+	}
 	const origin = ORIGINS[params.phase];
 
 	const createSignal = deps.deadline(REQUEST_TIMEOUT_S);
@@ -144,7 +176,7 @@ export async function runCheck(
 		created = await untilAborted(
 			deps.request({
 				method: 'POST',
-				path: '/v1/jobs',
+				path,
 				body,
 				origin,
 				timeoutMs: REQUEST_TIMEOUT_S * 1000,
@@ -159,9 +191,18 @@ export async function runCheck(
 		return new CheckError('connection_error', 'Could not reach CollieAi');
 	}
 	if (created.statusCode < 200 || created.statusCode >= 300) {
-		return httpError(created.statusCode, created.body);
+		// A job that takes no reply (400: its Check Input had the option off,
+		// blocked the text, already has a reply or expired) or that this key
+		// cannot see (404).
+		if (replyTo !== '' && (created.statusCode === 400 || created.statusCode === 404)) {
+			return new CheckError('reply_not_accepted', REPLY_NOT_ACCEPTED, {
+				httpStatus: created.statusCode,
+				jobId: replyTo,
+			});
+		}
+		return httpError(created.statusCode, created.body, replyTo === '' ? undefined : replyTo);
 	}
-	const jobId = isObject(created.body) ? created.body.job_id : undefined;
+	const jobId = replyTo !== '' ? replyTo : isObject(created.body) ? created.body.job_id : undefined;
 	if (typeof jobId !== 'string' || jobId === '') {
 		return new CheckError('invalid_response', 'CollieAi did not return a job id');
 	}

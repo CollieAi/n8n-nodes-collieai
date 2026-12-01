@@ -40,7 +40,9 @@ export interface CheckResult {
 export const PHASES = {
 	input: {
 		result: 'inbound_result',
-		verdictStatuses: new Set(['completed', 'inbound_blocked']),
+		// `awaiting_response`: a job created to wait for its reply (Check
+		// Input's 'Restore Stand-Ins in Check Output') passed its input.
+		verdictStatuses: new Set(['completed', 'inbound_blocked', 'awaiting_response']),
 		blockedStatus: 'inbound_blocked',
 	},
 	output: {

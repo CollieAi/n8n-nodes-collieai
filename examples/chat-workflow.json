@@ -1,0 +1,318 @@
+{
+  "connections": {
+    "Agent": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Check Output",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Chat": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Check Input",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Check Input": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Input allowed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Check Output": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Output allowed",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "Input allowed": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Agent",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Input refused",
+            "type": "main"
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "index": 0,
+            "node": "Agent",
+            "type": "ai_languageModel"
+          }
+        ]
+      ]
+    },
+    "Output allowed": {
+      "main": [
+        [
+          {
+            "index": 0,
+            "node": "Reply",
+            "type": "main"
+          }
+        ],
+        [
+          {
+            "index": 0,
+            "node": "Output refused",
+            "type": "main"
+          }
+        ]
+      ]
+    }
+  },
+  "nodes": [
+    {
+      "id": "chat",
+      "name": "Chat",
+      "parameters": {
+        "options": {
+          "responseMode": "lastNode"
+        },
+        "public": false
+      },
+      "position": [
+        0,
+        0
+      ],
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.3
+    },
+    {
+      "id": "check-input",
+      "name": "Check Input",
+      "parameters": {
+        "conversationId": "={{ $('Chat').item.json.sessionId }}",
+        "operation": "checkInput",
+        "options": {},
+        "text": "={{ $json.chatInput }}"
+      },
+      "position": [
+        224,
+        0
+      ],
+      "type": "@collieai/n8n-nodes-collieai.collieAi",
+      "typeVersion": 1
+    },
+    {
+      "id": "input-allowed",
+      "name": "Input allowed",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "allowed",
+              "leftValue": "={{ $json.collieai.allowed }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        448,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "agent",
+      "name": "Agent",
+      "parameters": {
+        "options": {
+          "enableStreaming": false
+        },
+        "promptType": "define",
+        "text": "={{ $json.collieai.text }}"
+      },
+      "position": [
+        672,
+        0
+      ],
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1
+    },
+    {
+      "id": "check-output",
+      "name": "Check Output",
+      "parameters": {
+        "conversationId": "={{ $('Chat').item.json.sessionId }}",
+        "operation": "checkOutput",
+        "options": {},
+        "text": "={{ $json.output }}"
+      },
+      "position": [
+        1008,
+        0
+      ],
+      "type": "@collieai/n8n-nodes-collieai.collieAi",
+      "typeVersion": 1
+    },
+    {
+      "id": "output-allowed",
+      "name": "Output allowed",
+      "parameters": {
+        "conditions": {
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "allowed",
+              "leftValue": "={{ $json.collieai.allowed }}",
+              "operator": {
+                "operation": "true",
+                "singleValue": true,
+                "type": "boolean"
+              },
+              "rightValue": ""
+            }
+          ],
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          }
+        },
+        "options": {}
+      },
+      "position": [
+        1232,
+        0
+      ],
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2
+    },
+    {
+      "id": "reply",
+      "name": "Reply",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "output",
+              "name": "output",
+              "type": "string",
+              "value": "={{ $json.collieai.text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1456,
+        -112
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "output-refused",
+      "name": "Output refused",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "output",
+              "name": "output",
+              "type": "string",
+              "value": "={{ $json.collieai.blockMessage }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        1456,
+        112
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "input-refused",
+      "name": "Input refused",
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "output",
+              "name": "output",
+              "type": "string",
+              "value": "={{ $json.collieai.blockMessage }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "position": [
+        672,
+        416
+      ],
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4
+    },
+    {
+      "id": "openai-chat-model",
+      "name": "OpenAI Chat Model",
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "id",
+          "value": "gpt-4o-mini"
+        },
+        "options": {},
+        "responsesApiEnabled": false
+      },
+      "position": [
+        672,
+        224
+      ],
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3
+    }
+  ]
+}

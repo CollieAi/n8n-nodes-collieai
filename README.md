@@ -18,6 +18,7 @@ switch the policy to Enforce on the **Policies** page.
 - [Operations](#operations)
 - [Output](#output)
 - [Branching](#branching)
+- [Stand-ins (preview)](#stand-ins-preview)
 - [Errors](#errors)
 - [Limits](#limits)
 - [CollieAi or n8n's Guardrails node?](#collieai-or-n8ns-guardrails-node)
@@ -55,11 +56,14 @@ to it.
 |---|---|
 | Text | The text to check. An empty text is an error |
 | Conversation ID | Optional. Groups the turns of one conversation in CollieAi Logs, for example the Chat Trigger's `sessionId` |
+| Restore Stand-Ins in Check Output | Check Input only, off by default. The check waits for the model's reply, so that Check Output can give your user's values back in it, see [Stand-ins](#stand-ins-preview) |
+| Input Check Job ID | Check Output only, empty by default. The `collieai.jobId` of a Check Input with **Restore Stand-Ins in Check Output** on: the reply is checked on that check's job |
 | Options → Timeout | Seconds to wait for the verdict once the check is created. Default 30 |
 | Options → Include Match Details | Adds each rule's match details. Off by default: for pattern rules they hold the matched text, which n8n keeps in its execution history |
 
 Each check is one call against your plan's monthly quota: checking a turn
-with both operations costs two.
+with both operations costs two, or one when Check Output takes the reply on
+Check Input's job (**Input Check Job ID**).
 
 ## Output
 
@@ -108,10 +112,39 @@ Chat Trigger → CollieAi (Check Input) → IF allowed → AI Agent → CollieAi
                                          └ else → reply with collieai.blockMessage       └ else → reply with collieai.blockMessage
 ```
 
+[`examples/chat-workflow.json`](examples/chat-workflow.json) is this
+workflow: copy the file's content and paste it on an empty n8n canvas, then
+pick your CollieAi API credential in the two CollieAi nodes and a model
+credential in the chat model node. Its model is OpenAI's; any chat model
+node can replace it.
+
 If the agent's model already goes through CollieAi (its credential's Base URL
 pointed at CollieAi), the same policy checks each turn twice, and a block
 there is an error of the AI Agent node, which stops the workflow. Use one of
 the two, or set the AI Agent's On Error to handle it.
+
+## Stand-ins (preview)
+
+A CollieAi stand-in rule replaces your user's values, such as an IBAN or an
+e-mail address, with realistic stand-ins before the model sees them. To get
+the values back in the model's reply:
+
+1. In **Check Input**, turn on **Restore Stand-Ins in Check Output**. Its
+   `collieai.text` is the message with stand-ins: give the model that text.
+2. In **Check Output**, set **Input Check Job ID** to that check's job ID,
+   for example `{{ $('Check Input').item.json.collieai.jobId }}`. Output
+   rules check the reply as the model wrote it, and its `collieai.text` has
+   your user's values in place of the stand-ins.
+
+Only the values of the turn itself come back: an AI Agent's memory keeps the
+stand-ins, so a value from an earlier turn that the model repeats is not
+restored. For an agent with memory, point its chat model at the CollieAi
+proxy instead, which restores the whole conversation. A Check Input job with
+the option waits for one reply, for an hour; a Check Output whose job cannot
+take it (the option off, the input blocked, a reply already submitted) fails
+with code `reply_not_accepted`. See the
+[n8n page](https://docs.collieai.io/integrations/n8n#stand-ins-preview) of
+CollieAi's documentation.
 
 ## Errors
 

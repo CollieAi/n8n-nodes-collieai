@@ -17,6 +17,7 @@ export type CheckErrorCode =
 	| 'connection_error'
 	| 'timeout'
 	| 'job_failed'
+	| 'reply_not_accepted'
 	| 'invalid_response'
 	| 'node_error';
 
@@ -41,6 +42,8 @@ export const NEXT_STEP: Record<CheckErrorCode, string> = {
 	timeout: "Run the workflow again; if it repeats, raise 'Timeout' in the node's options",
 	job_failed:
 		'Run the workflow again; if it repeats, send the details in parentheses to CollieAi support',
+	reply_not_accepted:
+		"Map 'Input Check Job ID' to the jobId of a Check Input that has 'Restore Stand-Ins in Check Output' on and the same credential, or leave it empty",
 	invalid_response:
 		'Run the workflow again; if it repeats, send the details in parentheses to CollieAi support',
 	node_error: "Check the node's parameters and its 'CollieAi API' credential",
